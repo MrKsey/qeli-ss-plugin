@@ -5,6 +5,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Entries are kept on single lines on purpose: GitHub renders hard-wrapped
 lines in release notes as line breaks, leaving the text narrow.
 
+## [v1.0.4] — 2026-12-27
+
+### Fixed
+
+- Handshake no longer drops bytes read past the final handshake record: a PING/OPEN/DATA coalesced with the auth OK is now fed to the carrier instead of being lost (this could kill a fresh tunnel 2 s after authentication when a middlebox coalesced TCP segments).
+- Keepalive is robust on slow links: the first PING is sent one full interval after the tunnel starts (never immediately, so it cannot be coalesced with the handshake), a PONG only counts when it echoes the live PING nonce, any other authenticated record from the peer also counts as liveness, and the PONG grace scales as 2×ping clamped to 2–5 s (dead-peer detection bound: `ping` + grace).
+- PING/PONG frames ride a dedicated priority control channel, so keepalive never waits behind queued DATA.
+- A slow or stalled stream consumer no longer blocks the shared reader: per-stream inbound queues are bounded (soft cap with a 5 s stall watchdog, hard cap with immediate eviction).
+
+### Changed
+
+- Writer batches already-queued frames into one write syscall (still one TLS record per frame — the wire format is unchanged), control frames first; a per-stream send window (`SEND_WINDOW = 8`) keeps one bulk stream from hogging the shared queue and adding latency to interactive streams.
+- Reader decrypts records in place on a reused buffer and decodes DATA payloads into pooled buffers; payload buffers are recycled through a shared pool in both directions, removing a 16 KiB allocation per frame.
+- Downlink combines already-queued chunks into one vectored write; local writes arm the stall timer only when the socket is actually Pending.
+- `TcpStream::into_split` (owned halves) instead of a shared BiLock; synchronous `std::sync::Mutex` stream registry and inbox on the hot path.
+- Documentation updated for the scaled keepalive grace (`ping` + grace, 2×ping clamped to 2–5 s).
+
 ## [v1.0.3] — 2026-12-27
 
 ### Changed

@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "qeli-ss-plugin"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "anyhow",
  "env_logger",

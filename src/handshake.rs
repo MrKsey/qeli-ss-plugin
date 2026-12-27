@@ -194,12 +194,15 @@ where
     }
 
     // Client auth: [key proof (zeros when unpinned)][0x00][device_id][password].
-    let client_proof = pinned_server_key
-        .map(|pinned| {
-            let static_shared = client_kp.derive_shared(&PublicKey::from_bytes(&pinned));
+    let client_proof = match pinned_server_key {
+        Some(pinned) => {
+            let static_shared = client_kp
+                .derive_shared_checked(&PublicKey::from_bytes(&pinned))
+                .ok_or_else(|| anyhow!("rejected low-order pinned server key"))?;
             compute_client_key_proof(&static_shared.0, &shared.0, &transcript_hash)
-        })
-        .unwrap_or([0u8; 32]);
+        }
+        None => [0u8; 32],
+    };
     let mut plaintext =
         Vec::with_capacity(32 + 1 + DEVICE_ID_LEN + password.len());
     plaintext.extend_from_slice(&client_proof);

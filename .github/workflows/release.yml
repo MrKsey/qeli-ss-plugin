@@ -118,13 +118,35 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v ver="$version" '
+            BEGIN {
+              gsub(/\./, "\\.", ver)
+              pattern = "^## \\[?v?" ver "\\]?([^0-9.]|$)"
+            }
+            $0 ~ pattern { capture = 1; next }
+            capture && /^## / { exit }
+            capture { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ -s release-notes.md ]; then
+            echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No CHANGELOG.md section for ${GITHUB_REF_NAME}; using auto-generated notes"
+            echo "body_path=" >> "$GITHUB_OUTPUT"
+          fi
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: true
           fail_on_unmatched_files: true

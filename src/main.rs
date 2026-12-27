@@ -46,7 +46,7 @@ k=v;... with \\; \\= \\\\ escapes):
   sni=<host>      fake-TLS SNI (default www.cloudflare.com)
   serverkey=<hex> client: pin the server's static public key
   key=<hex>       server: static identity private key
-  ping=<secs>     keepalive interval (default 2; dead-peer detection ≤ ping+2s)
+  ping=<secs>     keepalive interval (default 2; dead-peer detection ≤ ping + grace, grace = 2×ping clamped 2–5s)
   timeout=<secs>  connect/handshake timeout (default 10)
 ";
 

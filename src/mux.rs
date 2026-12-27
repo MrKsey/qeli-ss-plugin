@@ -93,6 +93,15 @@ impl Frame {
     /// failure inside the carrier kills the tunnel (the AEAD already passed,
     /// so this is a peer bug, not an attack).
     pub fn decode(buf: &[u8]) -> Result<Frame, MuxError> {
+        let mut scratch = Vec::new();
+        Self::decode_into(buf, &mut scratch)
+    }
+
+    /// Like [`Frame::decode`], but reuses `payload_buf` for a DATA payload:
+    /// the buffer is cleared, filled and moved into the returned frame — no
+    /// per-record allocation on the receive hot path. For non-DATA frames
+    /// the buffer is left untouched (the caller may return it to its pool).
+    pub fn decode_into(buf: &[u8], payload_buf: &mut Vec<u8>) -> Result<Frame, MuxError> {
         if buf.len() < FRAME_HEADER {
             return Err(MuxError::TooShort(buf.len()));
         }
@@ -118,9 +127,11 @@ impl Frame {
                 if payload_len > MAX_DATA {
                     return Err(MuxError::PayloadTooLarge(payload_len, MAX_DATA));
                 }
+                payload_buf.clear();
+                payload_buf.extend_from_slice(payload);
                 Ok(Frame::Data {
                     stream,
-                    payload: payload.to_vec(),
+                    payload: std::mem::take(payload_buf),
                 })
             }
             TYPE_PING | TYPE_PONG => {
@@ -284,5 +295,37 @@ mod tests {
             buf,
             vec![TYPE_DATA, 0x01, 0x02, 0x03, 0x04, 0x00, 0x02, b'x', b'y']
         );
+    }
+
+    #[test]
+    fn decode_into_reuses_the_payload_buffer() {
+        let buf = Frame::Data {
+            stream: 7,
+            payload: vec![0xAB; 4096],
+        }
+        .encode();
+        let mut scratch = Vec::with_capacity(MAX_DATA);
+        let ptr = scratch.as_ptr();
+        match Frame::decode_into(&buf, &mut scratch).unwrap() {
+            Frame::Data { stream, payload } => {
+                assert_eq!(stream, 7);
+                assert_eq!(payload, vec![0xAB; 4096]);
+                assert_eq!(
+                    payload.as_ptr(),
+                    ptr,
+                    "the DATA payload must reuse the caller's buffer"
+                );
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+        // A non-DATA frame leaves the scratch buffer untouched.
+        let open = Frame::Open { stream: 3 }.encode();
+        let mut reuse = Vec::with_capacity(MAX_DATA);
+        assert_eq!(
+            Frame::decode_into(&open, &mut reuse).unwrap(),
+            Frame::Open { stream: 3 }
+        );
+        assert_eq!(reuse.capacity(), MAX_DATA);
+        assert!(reuse.is_empty());
     }
 }

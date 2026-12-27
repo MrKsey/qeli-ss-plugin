@@ -1,7 +1,7 @@
 //! SIP003 server side: accept qeli tunnel connections, authenticate, and demux
 //! every OPEN frame to a TCP connection to `ss-server` (SS_LOCAL_HOST:PORT).
 
-use crate::carrier::{self, Tunnel};
+use crate::carrier::{self, StreamInbox, Tunnel};
 use crate::handshake;
 use crate::opts::{PluginOpts, Role, Sip003};
 use anyhow::Result;
@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 /// Server-side configuration (one per plugin process).
 pub struct ServerConfig {
@@ -91,29 +91,39 @@ async fn handle_conn(
 
     let destination = cfg.destination;
     let dial_timeout = cfg.dial_timeout;
-    // The inbound receiver is registered by the tunnel reader before this
+    // The inbound queue is registered by the tunnel reader before this
     // closure runs (see carrier::reader_loop) — DATA already in flight is
-    // buffered in the channel, so dialing first loses nothing.
+    // buffered in the queue, so dialing first loses nothing.
     let on_open =
-        move |tunnel: Arc<Tunnel>, id: u32, inbound_rx: mpsc::Receiver<Vec<u8>>| async move {
+        move |tunnel: Arc<Tunnel>, id: u32, inbound: Arc<StreamInbox>| async move {
             match tokio::time::timeout(dial_timeout, TcpStream::connect(destination)).await {
                 Ok(Ok(upstream)) => {
                     let _ = upstream.set_nodelay(true);
-                    tokio::spawn(carrier::pump_stream(upstream, tunnel, id, inbound_rx));
+                    tokio::spawn(carrier::pump_stream(upstream, tunnel, id, inbound));
                 }
                 _ => {
                     log::warn!("upstream connect to {destination} failed for stream {id}");
                     // Unregister, then tell the client instead of letting it
                     // time out.
-                    tunnel.registry().remove(id).await;
+                    tunnel.registry().remove(id);
                     tunnel.handle().close(id).await;
                 }
             }
         };
 
     let peer = io.peer_addr().map(|a| a.to_string()).unwrap_or_default();
-    let tunnel =
-        carrier::spawn_tunnel(io, auth.rx, auth.tx, cfg.ping_secs, &peer, on_open).await;
+    let (read_half, write_half) = io.into_split();
+    let tunnel = carrier::spawn_tunnel(
+        read_half,
+        write_half,
+        auth.rx,
+        auth.tx,
+        cfg.ping_secs,
+        &peer,
+        auth.leftover,
+        on_open,
+    )
+    .await;
     let mut live = tunnels.lock().unwrap();
     live.retain(|t| !t.is_dead());
     live.push(tunnel);

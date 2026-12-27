@@ -1,7 +1,7 @@
 //! SIP003 client side: listen for `ss-local`, mux every accepted connection
 //! as one stream over a single shared, lazily-redialed qeli tunnel.
 
-use crate::carrier::{self, Tunnel};
+use crate::carrier::{self, StreamInbox, Tunnel};
 use crate::handshake;
 use crate::opts::{PluginOpts, Role, Sip003};
 use anyhow::{anyhow, Result};
@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::Mutex;
 
 /// Everything needed to dial the plugin server.
 #[derive(Clone, Debug)]
@@ -100,7 +100,7 @@ impl TunnelManager {
             .map_err(|_| anyhow!("tunnel dial to {} timed out", cfg.remote))??;
 
         // The server never opens streams; a received OPEN is a violation.
-        let on_open = |tunnel: Arc<Tunnel>, id: u32, _inbound: mpsc::Receiver<Vec<u8>>| async move {
+        let on_open = |tunnel: Arc<Tunnel>, id: u32, _inbound: Arc<StreamInbox>| async move {
             log::warn!("client received unexpected OPEN for stream {id} — ignoring");
             tunnel.handle().close(id).await;
         };
@@ -111,12 +111,15 @@ impl TunnelManager {
             crate::opts::to_hex(&auth.server_static)
         );
         let peer = cfg.remote.to_string();
+        let (read_half, write_half) = io.into_split();
         Ok(carrier::spawn_tunnel(
-            io,
+            read_half,
+            write_half,
             auth.rx,
             auth.tx,
             cfg.ping_secs,
             &peer,
+            auth.leftover,
             on_open,
         )
         .await)
@@ -137,11 +140,10 @@ impl TunnelManager {
                 }
             };
             let id = tunnel.handle().alloc_id();
-            let (inbound_tx, inbound_rx) =
-                tokio::sync::mpsc::channel::<Vec<u8>>(carrier::INBOUND_CAPACITY);
+            let inbox = StreamInbox::new();
             // Register BEFORE the OPEN leaves: the peer cannot answer before it
             // sees the OPEN, so the entry is always in place for the first DATA.
-            tunnel.registry().register(id, inbound_tx).await;
+            tunnel.registry().register(id, inbox.clone());
             match tunnel.handle().open(id).await {
                 Ok(()) => {
                     if tunnel.is_dead() {
@@ -150,7 +152,7 @@ impl TunnelManager {
                         continue;
                     }
                     log::debug!("stream {id} opened");
-                    tokio::spawn(carrier::pump_stream(local, tunnel, id, inbound_rx));
+                    tokio::spawn(carrier::pump_stream(local, tunnel, id, inbox));
                     return Ok(());
                 }
                 Err(error) => {

@@ -42,8 +42,8 @@ pub struct PluginOpts {
     pub server_private_key: Option<[u8; 32]>,
     /// Keepalive PING interval, seconds. 0 = off (default 2).
     ///
-    /// Dead-peer detection is bounded by `ping + 2s` (the fixed PONG grace),
-    /// so the default detects a silently dead tunnel within ~4s. Larger
+    /// Dead-peer detection is bounded by `ping + grace`, where grace is
+    /// 2×ping clamped to 2–5 s (default ping 2 → within ~6s). Larger
     /// values trade keepalive chatter for slower detection.
     pub ping_secs: u32,
     /// Connect/handshake timeout, seconds (default 10).
@@ -456,7 +456,7 @@ mod tests {
         let opts = parse_plugin_opts("password=x").unwrap();
         assert_eq!(opts.role, Role::Client);
         assert_eq!(opts.sni, "www.cloudflare.com");
-        assert_eq!(opts.ping_secs, 2, "default keepalive must detect a dead peer in ≤5s");
+        assert_eq!(opts.ping_secs, 2, "default keepalive must detect a dead peer in ≤6s");
     }
 
     #[test]

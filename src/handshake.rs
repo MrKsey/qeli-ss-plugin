@@ -80,6 +80,16 @@ impl RecordReader {
             self.buf.extend_from_slice(&chunk[..n]);
         }
     }
+
+    /// Bytes already read from the socket beyond the last handshake record.
+    ///
+    /// The handshake reads in chunks, so the peer's first post-handshake
+    /// record (a keepalive PING, an OPEN, early DATA) can land in the same
+    /// read as the final handshake record. Those bytes MUST be handed to the
+    /// carrier's `RecordBuf` instead of being dropped with the reader.
+    fn into_leftover(self) -> Vec<u8> {
+        self.buf
+    }
 }
 
 /// Marker byte after the 32-byte client key proof, introducing the device id
@@ -98,6 +108,9 @@ pub struct ClientHandshake {
     pub tx: PacketCodec,
     /// The server's static public key observed in the identity proof.
     pub server_static: [u8; 32],
+    /// Bytes read past the final handshake record (the start of the carrier
+    /// stream — e.g. an early PING); must be fed to the carrier.
+    pub leftover: Vec<u8>,
 }
 
 /// Run the client side of the handshake over an established connection.
@@ -229,6 +242,7 @@ where
         rx,
         tx,
         server_static,
+        leftover: reader.into_leftover(),
     })
 }
 
@@ -238,6 +252,9 @@ pub struct ServerHandshake {
     pub rx: PacketCodec,
     /// Encrypts server→client records.
     pub tx: PacketCodec,
+    /// Bytes read past the final handshake record (the start of the carrier
+    /// stream — e.g. an early OPEN/DATA); must be fed to the carrier.
+    pub leftover: Vec<u8>,
 }
 
 /// Run the server side of the handshake over an established connection.
@@ -340,7 +357,11 @@ where
         .map_err(|e| anyhow!("failed to encrypt auth response: {e}"))?;
     io.write_all(&ok_packet).await?;
 
-    Ok(ServerHandshake { rx, tx })
+    Ok(ServerHandshake {
+        rx,
+        tx,
+        leftover: reader.into_leftover(),
+    })
 }
 
 /// Split `[proof:32][0x00][device_id:16][password]` and return the password

@@ -82,7 +82,7 @@ entirely (also valid TLS). Must be an ASCII hostname of at most 253 bytes.
 | What goes wrong | What happens |
 |---|---|
 | A few corrupted or replayed records | Dropped; the tunnel dies only after 8 *consecutive* bad records |
-| Peer silently hangs (no FIN) | Keepalive detects it within `ping` + 2 s (default ≈ 4 s); the client redials |
+| Peer silently hangs (no FIN) | Keepalive detects it within `ping` + grace (grace = 2×ping, clamped 2–5 s; default ≈ 6 s); the client redials |
 | Peer connects and stalls mid-handshake | Both sides time out (`timeout=`, default 10 s) |
 | One stream's consumer stops reading | That stream is dropped after 5 s — the rest of the tunnel keeps flowing |
 | A write stalls | Wire write kills the tunnel after 10 s; a local write abandons only its stream after 30 s |
@@ -158,7 +158,7 @@ shadowsocks-libev (CLI) and shadowsocks-rust (JSON) are in
 | `sni=<host>` | client | fake-TLS SNI (empty = omit) | `www.cloudflare.com` |
 | `serverkey=<hex64>` | client | pin the server's static public key (anti-MITM) | TOFU |
 | `key=<hex64>` | server | static identity private key (`-genkey`) | ephemeral (logged) |
-| `ping=<secs>` | both | keepalive interval; dead-peer detection ≤ `ping`+2 s | `2` (`0` = off) |
+| `ping=<secs>` | both | keepalive interval; dead-peer detection ≤ `ping` + grace (2×ping, clamped 2–5 s) | `2` (`0` = off) |
 | `timeout=<secs>` | both | connect/handshake timeout | `10` |
 
 SIP003 escaping applies: `\;`, `\=`, `\\` inside values.
